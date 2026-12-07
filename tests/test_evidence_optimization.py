@@ -54,31 +54,49 @@ def test_neighbor_exception_wins_last_slot_without_displacing_anchor():
     assert selected[1]["id"] == 2
 
 
-@pytest.mark.parametrize("question", [
-    "If a project got Stage II approval in 1996 and the user agency changed in 2026, is NPV payable?",
-    "The Stage II approval was transferred to a new lessee in 2026. Is he liable to pay NPV?",
+@pytest.mark.parametrize("question, keyword_query, direct_text, related_text", [
+    (
+        "If a project has got stage 2 approval during 1996, and the user agency has changed during 2026 as per approval of MoEFCC, "
+        "will the new user agency be liable to pay NPV",
+        "user agency npv changed",
+        "NPV rules apply to a change of user agency.",
+        "For a change of user agency, NPV must be recovered irrespective of the original approval date.",
+    ),
+    (
+        "Do wetlands require a restoration plan, and can projects claim a seasonal exemption?",
+        "projects claim seasonal exemption",
+        "Projects can claim a seasonal exemption under the wetlands rules.",
+        "Wetlands require a restoration plan except in the seasonal exemption period.",
+    ),
+    (
+        "What is the renewal deadline for a transit permit, and is a late filing penalty waived?",
+        "late filing penalty waived",
+        "A late filing penalty can be waived in limited circumstances.",
+        "The renewal deadline for a transit permit applies unless a late filing extension was granted.",
+    ),
 ])
-def test_npv_transfer_keeps_focused_evidence_and_related_provision(monkeypatch, question):
+def test_lexical_branch_keeps_related_evidence(monkeypatch, question, keyword_query, direct_text, related_text):
     def row(identifier, text, document, index=0):
         return {
             "id": identifier, "document_id": document, "source": document, "chunk_index": index,
-            "chunk_type": "rule", "section_heading": "Transfers", "page_start": 1, "page_end": 1,
+            "chunk_type": "rule", "section_heading": "Conditions", "page_start": 1, "page_end": 1,
             "content": text, "metadata": {}, "similarity": 0.8,
         }
 
-    cutoff = row("cutoff", "Net Present Value was introduced after October 2002.", "cutoff.pdf")
-    handbook = row("page-65", "The new lessee must satisfy the mining lease conditions.", "handbook.pdf", 97)
-    provision = row("section-3.7", "NPV recovery for a change of user agency refers to the 2006 circular.", "handbook.pdf", 96)
-    circular = row("circular", "NPV is recoverable for a change of user agency irrespective of the original approval date.", "circular.pdf")
+    summary = row("summary", "Consult the applicable guidance for conditions.", "summary.pdf")
+    handbook = row("anchor", "The applicant must satisfy the original conditions.", "handbook.pdf", 97)
+    provision = row("neighbor", related_text, "handbook.pdf", 96)
+    direct = row("direct", direct_text, "primary.pdf")
+    searches = []
 
     class Repository:
         def match_chunks(self, *_args):
-            return [cutoff, handbook]
+            return [summary, handbook]
 
         def match_chunks_lexical(self, query, limit):
-            assert query == 'NPV "change of user agency"'
             assert limit == 8
-            return [circular]
+            searches.append(query)
+            return [direct] if query == keyword_query else []
 
         def neighbor_chunks(self, document, index, **_kwargs):
             return [provision] if (document, index) == ("handbook.pdf", 97) else []
@@ -86,8 +104,10 @@ def test_npv_transfer_keeps_focused_evidence_and_related_provision(monkeypatch, 
     monkeypatch.setattr(retrieval, "embed_query", lambda _text: [1.0])
     monkeypatch.setattr(retrieval, "extract_legal_identifiers", lambda _text: [])
     selected = retrieval.retrieve(question, top_k=3, repository=Repository())
-    assert selected[0]["id"] == "circular"
-    assert any(chunk["id"] == "section-3.7" and chunk["evidence_role"] == "neighbor" for chunk in selected)
+    assert searches[0] == keyword_query
+    assert len(searches) <= 2
+    assert any(chunk["id"] == "direct" for chunk in selected)
+    assert any(chunk["id"] == "neighbor" and chunk["evidence_role"] == "neighbor" for chunk in selected)
 
 
 def amendment():

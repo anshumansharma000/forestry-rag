@@ -255,7 +255,7 @@ def retrieval_cached(repository, question, top_k, options, compute, *, namespace
     from query_context import current_context
 
     context = current_context()
-    material = ["retrieval-v2", asdict(scope), version, question, top_k, options, asdict(context) if context else None]
+    material = ["retrieval-v3", asdict(scope), version, question, top_k, options, asdict(context) if context else None]
     return cached_compute(
         "retrieval",
         material,

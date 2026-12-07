@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 
 from chunking import count_tokens
 from documents import extract_legal_identifiers
@@ -48,10 +49,12 @@ STOP_WORDS = {
     "with",
 }
 
-NPV_TERMS = re.compile(r"\b(?:npv|net\s+present\s+value)\b", re.I)
-AGENCY_TERMS = re.compile(r"\b(?:user\s+agenc(?:y|ies)|lessee|allottee)\b", re.I)
-TRANSFER_TERMS = re.compile(r"\b(?:chang\w*|transfer\w*|new|substitut\w*)\b", re.I)
-CHANGE_OF_AGENCY = re.compile(r"\bchange\s+of\s+(?:the\s+)?user\s+agency\b", re.I)
+QUESTION_FILLER = STOP_WORDS | {
+    "after", "also", "any", "before", "can", "could", "during", "get", "got",
+    "had", "has", "have", "he", "her", "its", "me", "new", "please", "say",
+    "shall", "she", "some", "tell", "than", "then", "there", "they", "was",
+    "we", "were", "will", "would", "you", "your",
+}
 
 
 @dataclass(frozen=True)
@@ -249,9 +252,13 @@ def _retrieve(question, top_k, repository, options):
         update_rows = repository.match_chunks(embed_query(update_query), update_query, plan.candidate_count)
         for update_rank, row in enumerate(update_rows):
             merge_retrieval_row(rows_by_id, fusion_by_id, row, update_rank)
+    lexical_rows = lexical_evidence(question, repository)
     candidates = rerank_candidates(
         question,
-        [context_from_row(row, fusion_by_id[row_id]["best_rank"], fusion_by_id[row_id]) for row_id, row in rows_by_id.items()],
+        [
+            *(context_from_row(row, fusion_by_id[row_id]["best_rank"], fusion_by_id[row_id]) for row_id, row in rows_by_id.items()),
+            *(context_from_row(row) for row in lexical_rows if row["id"] not in rows_by_id),
+        ],
     )
     minimum_score = float(options.get("min_context_score", min_context_score()))
     candidates = [candidate for candidate in candidates if candidate_strength(candidate) >= minimum_score]
@@ -263,25 +270,24 @@ def _retrieve(question, top_k, repository, options):
         from evidence_policy import protect_qualifications
 
         candidates = protect_qualifications(question, candidates)
-    prefer_neighbor = None
-    lexical_search = getattr(repository, "match_chunks_lexical", None)
-    if lexical_search and NPV_TERMS.search(question) and AGENCY_TERMS.search(question) and TRANSFER_TERMS.search(question):
-        with stage("focused_lexical_search"):
-            focused_rows = lexical_search('NPV "change of user agency"', 8)
+    protected_count = 2
+    if lexical_rows:
         ranked_by_id = {candidate["id"]: candidate for candidate in candidates}
-        focused = []
-        seen_documents = set()
-        for row in focused_rows:
-            if row["document_id"] in seen_documents or not addresses_npv_transfer(row["content"]):
+        primary = next((item for item in candidates if item["id"] in rows_by_id), None)
+        leading = [primary] if primary else []
+        lexical_documents = set()
+        for row in lexical_rows:
+            if row["id"] not in ranked_by_id or row["document_id"] in lexical_documents:
                 continue
-            focused.append(ranked_by_id.get(row["id"]) or context_from_row(row))
-            seen_documents.add(row["document_id"])
-            if len(focused) == 2:
+            item = ranked_by_id[row["id"]]
+            if item not in leading:
+                leading.append(item)
+            lexical_documents.add(row["document_id"])
+            if len(lexical_documents) == 2:
                 break
-        focused_ids = {item["id"] for item in focused}
-        candidates = [*focused, *(item for item in candidates if item["id"] not in focused_ids)]
-        prefer_neighbor = addresses_npv_transfer
-        event("focused_evidence", chunk_ids=[str(item["id"]) for item in focused])
+        leading_ids = {item["id"] for item in leading}
+        candidates = [*leading, *(item for item in candidates if item["id"] not in leading_ids)]
+        protected_count = max(2, len(leading))
     anchors = diversify_contexts(
         candidates,
         plan.anchor_count,
@@ -294,12 +300,10 @@ def _retrieve(question, top_k, repository, options):
         repository,
         plan.context_count,
         enabled=bool(options.get("expand_neighbors", env_bool("RETRIEVAL_EXPAND_NEIGHBORS", True))),
-        prefer_neighbor=prefer_neighbor,
+        question=question,
+        protected_count=protected_count,
     )
-    from evidence_policy import diagnostics, prioritize
-
-    if PipelineSettings.read().evidence == "v2" and prefer_neighbor is None:
-        expanded = prioritize(expanded)
+    from evidence_policy import diagnostics
     with stage("evidence_packing"):
         packed = pack_contexts(expanded, plan.context_count, plan.context_token_budget)
     event("evidence_selection", chunk_ids=[str(c["id"]) for c in packed])
@@ -378,8 +382,71 @@ def retrieval_queries(question: str, *, enabled: bool = True) -> list[str]:
     return [question, *(f"{question} {facet}" for facet in facets[: max_queries - 1])]
 
 
-def addresses_npv_transfer(text: str) -> bool:
-    return bool(NPV_TERMS.search(text) and CHANGE_OF_AGENCY.search(text))
+def lexical_queries(question: str) -> list[str]:
+    """Use short clause searches alongside the full semantic query."""
+    clauses = re.split(r"[,;?!\n]+|\b(?:and|but|if|or|when|whereas|whether)\b", question, flags=re.I)
+    acronyms = set() if question.isupper() else {word.lower() for word in re.findall(r"\b[A-Z]{2,}\b", question)}
+    clauses = [
+        list(dict.fromkeys(word for word in re.findall(r"[^\W_]+", clause.lower())
+                           if len(word) > 1 and word not in QUESTION_FILLER))
+        for clause in clauses
+    ]
+    clauses = [words for words in clauses if words]
+    queries = []
+    for index in range(len(clauses) - 1, -1, -1):
+        words = clauses[index]
+        if len(words) < 2 and not (words and len(question.split()) == 1):
+            continue
+        terms = words if len(words) <= 4 else words[-3:]
+        acronym = next((word for word in reversed(words) if word in acronyms), None)
+        if acronym:
+            nearby = [word for word in words if word not in acronyms | {"liable", "pay", "payable", "apply"}]
+            if len(nearby) >= 2:
+                # A later question often repeats a subject from an earlier clause.
+                # Keep the subject pair and add the predicate from that clause.
+                pair = tuple(nearby[:2])
+                predicate = next((
+                    prior[position + 2]
+                    for prior in reversed(clauses[:index])
+                    for position, adjacent in enumerate(pairwise(prior))
+                    if adjacent == pair and position + 2 < len(prior) and not prior[position + 2].isdecimal()
+                ), None)
+                terms = [*pair, acronym]
+                if predicate and predicate not in terms:
+                    terms.append(predicate)
+            elif index:
+                preceding = [word for word in clauses[index - 1] if word not in acronyms and not word.isdecimal()]
+                terms = [*preceding[-2:], acronym] if preceding else terms
+        query = " ".join(terms)
+        if query not in queries:
+            queries.append(query)
+        if len(queries) == 2:
+            break
+    return queries
+
+
+def lexical_evidence(question: str, repository) -> list[dict]:
+    if not hasattr(repository, "match_chunks_lexical"):
+        return []
+
+    def search(query):
+        adapter = repository.parallel_clone() if hasattr(repository, "parallel_clone") else repository
+        return adapter.match_chunks_lexical(query, 8)
+
+    with stage("focused_lexical_search"):
+        results = ordered_search(
+            lexical_queries(question), search,
+            safe=hasattr(repository, "parallel_clone"),
+        )
+    ranked = sorted(
+        (row for rows in results for row in rows if not looks_like_noise(row["content"])),
+        key=lambda row: float(row.get("similarity") or 0), reverse=True,
+    )
+    unique = {}
+    for row in ranked:
+        unique.setdefault(row["id"], row)
+    event("focused_evidence", chunk_ids=[str(chunk_id) for chunk_id in unique])
+    return list(unique.values())
 
 
 def context_from_row(row: dict, rank: int | None = None, fusion: dict | None = None) -> dict:
@@ -559,20 +626,23 @@ def expand_neighbors(
     repository: DocumentRepository,
     limit: int,
     enabled: bool | None = None,
-    prefer_neighbor=None,
+    question: str = "",
+    protected_count: int = 2,
 ) -> list[dict]:
     enabled = env_bool("RETRIEVAL_EXPAND_NEIGHBORS", True) if enabled is None else enabled
     if not anchors or not enabled or not hasattr(repository, "neighbor_chunks"):
         return anchors[:limit]
 
-    anchor_limit = min(len(anchors), 8) if prefer_neighbor else max(1, min(len(anchors), math.ceil(limit * 0.6)))
+    query_terms = meaningful_terms(question)
+    consider_related = bool(query_terms) and limit > protected_count
+    anchor_limit = min(len(anchors), 8) if consider_related else max(1, min(len(anchors), math.ceil(limit * 0.6)))
     pool = list(anchors)
     selective = env_bool("RAG_COST_OPTIMIZATIONS", True) and env_bool("RAG_SELECTIVE_EVIDENCE", True)
-    if selective and len(pool) >= limit and not prefer_neighbor:
+    if selective and len(pool) >= limit and not consider_related:
         return pool[:limit]
     seen_ids = {context["id"] for context in pool}
     batched = None
-    if (prefer_neighbor or PipelineSettings.read().batch_neighbors) and hasattr(repository, "neighbor_chunks_many"):
+    if (consider_related or PipelineSettings.read().batch_neighbors) and hasattr(repository, "neighbor_chunks_many"):
         with stage("neighbor_batch"):
             batched = repository.neighbor_chunks_many(anchors[:anchor_limit])
     for anchor in anchors[:anchor_limit]:
@@ -597,32 +667,39 @@ def expand_neighbors(
                 continue
             pool.append(neighbor)
             seen_ids.add(neighbor["id"])
-            if not selective and not prefer_neighbor and len(pool) >= limit:
+            if not selective and not consider_related and len(pool) >= limit:
                 break
-        if not selective and not prefer_neighbor and len(pool) >= limit:
+        if not selective and not consider_related and len(pool) >= limit:
             break
 
-    if prefer_neighbor and limit > 2:
-        preferred = next((item for item in pool[len(anchors) :] if prefer_neighbor(item["text"])), None)
-        if preferred:
-            return [*pool[:2], preferred, *(item for item in pool[2:] if item is not preferred)][:limit]
+    if consider_related:
+        from evidence_policy import QUALIFICATION
+
+        anchored_terms = {
+            (anchor["document_id"], anchor["chunk_index"]): meaningful_terms(anchor["text"])
+            for anchor in anchors
+        }
+        related = []
+        for item in pool[len(anchors) :]:
+            terms = meaningful_terms(item["text"]) & query_terms
+            parent = (item["document_id"], item["metadata"]["retrieval"]["expanded_from_chunk"])
+            novel = terms - anchored_terms[parent]
+            qualifies = bool(QUALIFICATION.search(item["text"]))
+            if len(terms) >= 2 and (novel or qualifies):
+                related.append((len(novel), int(qualifies), len(terms), item["score"], item))
+        if related:
+            preferred = max(related, key=lambda result: result[:-1])[-1]
+            tail = (item for item in pool[protected_count:] if item is not preferred)
+            return [*pool[:protected_count], preferred, *tail][:limit]
 
     if selective:
         # All direct matches retain priority. Among adjacent passages, protect
         # qualifications before spending the remaining slots on generic context.
+        from evidence_policy import QUALIFICATION
+
         neighbors = pool[len(anchors) :]
         neighbors.sort(
-            key=lambda item: (
-                bool(
-                    re.search(
-                        r"\b(?:except|exception|unless|provided|notwithstanding|exempt|subject to|"
-                        r"amend(?:ed|ment)?|supersed(?:ed|es)?|repeal(?:ed)?)\b",
-                        item["text"],
-                        re.I,
-                    )
-                ),
-                item["score"],
-            ),
+            key=lambda item: (bool(QUALIFICATION.search(item["text"])), item["score"]),
             reverse=True,
         )
         pool = [*anchors, *neighbors]

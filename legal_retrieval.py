@@ -14,6 +14,7 @@ from retrieval import (
     embed_query,
     env_bool,
     evidence_contains,
+    lexical_evidence,
     meaningful_terms,
     min_context_score,
     pack_contexts,
@@ -120,6 +121,10 @@ def _retrieve_legal(question, top_k=None, repository=None, options=None, registr
                 later_stages = [name for name in STAGES if name != "handbook"]
                 later_queries = [f"{question} {' '.join(identifiers[:12])} {FACETS[name]}" for name in later_stages]
                 later_embeddings = dict(zip(later_stages, embed_queries(later_queries), strict=True))
+
+    for row in lexical_evidence(question, repository):
+        rows.setdefault(row["id"], row)
+        stages.setdefault(row["id"], set()).add("lexical")
 
     seeds = {str(row["document_id"]) for row in rows.values()}
     linked, truncated = related_documents(seeds, profiles)

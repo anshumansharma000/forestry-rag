@@ -2,10 +2,12 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from postgrest.exceptions import APIError
 from supabase import Client
 
 from consistency import DatabaseLease
 from errors import AppError, ErrorCode
+from pipeline_trace import event
 from rag_errors import RagError
 from services.storage import supabase_client
 
@@ -263,10 +265,16 @@ class DocumentRepository:
         return result.data or []
 
     def match_chunks_lexical(self, query_text: str, match_count: int) -> list[dict]:
-        result = self.client.rpc(
-            "match_document_chunks_lexical",
-            {"query_text": query_text, "match_count": match_count},
-        ).execute()
+        try:
+            result = self.client.rpc(
+                "match_document_chunks_lexical",
+                {"query_text": query_text, "match_count": match_count},
+            ).execute()
+        except APIError as exc:
+            if exc.code not in {"57014", "PGRST202", "42883"}:
+                raise
+            event("focused_lexical_search_unavailable", sqlstate=exc.code)
+            return []
         return result.data or []
 
     def neighbor_chunks(self, document_id: str, chunk_index: int, radius: int = 1, revision_id: str | None = None) -> list[dict]:
