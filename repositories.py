@@ -262,6 +262,13 @@ class DocumentRepository:
         ).execute()
         return result.data or []
 
+    def match_chunks_lexical(self, query_text: str, match_count: int) -> list[dict]:
+        result = self.client.rpc(
+            "match_document_chunks_lexical",
+            {"query_text": query_text, "match_count": match_count},
+        ).execute()
+        return result.data or []
+
     def neighbor_chunks(self, document_id: str, chunk_index: int, radius: int = 1, revision_id: str | None = None) -> list[dict]:
         result = self.client.rpc(
             "document_chunk_neighbors",

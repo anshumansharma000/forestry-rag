@@ -17,6 +17,7 @@ def categorized_database(database):  # noqa: F811
     _, sql = database
     for _ in range(2):
         sql((ROOT / "migrations/016_document_categorization.sql").read_text())
+        sql((ROOT / "migrations/019_avoid_postgrest_conflict_retries.sql").read_text())
     return sql
 
 
@@ -99,7 +100,9 @@ def test_corrections_cannot_be_lost_between_extraction_and_revision_start(catego
     try:
         document = {"source": "race-category.txt", "kind": "txt", "metadata": {"categorization": old}}
         with pytest.raises(subprocess.CalledProcessError) as error:
-            sql(f"set role service_role; select begin_categorized_revision({literal(document)},'{token}',{literal(old)});")
+            sql(f"\\set VERBOSITY verbose\nset role service_role; "
+                f"select begin_categorized_revision({literal(document)},'{token}',{literal(old)});")
+        assert "PT409" in error.value.stderr
         assert "categorization changed" in error.value.stderr
         current = json.loads(sql("select metadata->'categorization' from documents where source='race-category.txt';"))
         document["metadata"]["categorization"] = current
@@ -108,6 +111,19 @@ def test_corrections_cannot_be_lost_between_extraction_and_revision_start(catego
         assert result["document_id"]
     finally:
         sql(f"select release_operation('documents:ingest','{token}');")
+
+
+def test_lease_assertion_returns_application_conflict_after_release(categorized_database):
+    sql = categorized_database
+    token = str(uuid4())
+    sql(f"select claim_operation('lease-conflict','{token}');")
+    sql(f"set role service_role; select assert_operation('lease-conflict','{token}');")
+    sql(f"select release_operation('lease-conflict','{token}');")
+
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        sql(f"\\set VERBOSITY verbose\nset role service_role; select assert_operation('lease-conflict','{token}');")
+    assert "PT409" in error.value.stderr
+    assert "Operation ownership expired" in error.value.stderr
 
 
 def test_unauthenticated_database_roles_cannot_edit_categories(categorized_database):

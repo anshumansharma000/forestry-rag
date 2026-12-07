@@ -54,6 +54,42 @@ def test_neighbor_exception_wins_last_slot_without_displacing_anchor():
     assert selected[1]["id"] == 2
 
 
+@pytest.mark.parametrize("question", [
+    "If a project got Stage II approval in 1996 and the user agency changed in 2026, is NPV payable?",
+    "The Stage II approval was transferred to a new lessee in 2026. Is he liable to pay NPV?",
+])
+def test_npv_transfer_keeps_focused_evidence_and_related_provision(monkeypatch, question):
+    def row(identifier, text, document, index=0):
+        return {
+            "id": identifier, "document_id": document, "source": document, "chunk_index": index,
+            "chunk_type": "rule", "section_heading": "Transfers", "page_start": 1, "page_end": 1,
+            "content": text, "metadata": {}, "similarity": 0.8,
+        }
+
+    cutoff = row("cutoff", "Net Present Value was introduced after October 2002.", "cutoff.pdf")
+    handbook = row("page-65", "The new lessee must satisfy the mining lease conditions.", "handbook.pdf", 97)
+    provision = row("section-3.7", "NPV recovery for a change of user agency refers to the 2006 circular.", "handbook.pdf", 96)
+    circular = row("circular", "NPV is recoverable for a change of user agency irrespective of the original approval date.", "circular.pdf")
+
+    class Repository:
+        def match_chunks(self, *_args):
+            return [cutoff, handbook]
+
+        def match_chunks_lexical(self, query, limit):
+            assert query == 'NPV "change of user agency"'
+            assert limit == 8
+            return [circular]
+
+        def neighbor_chunks(self, document, index, **_kwargs):
+            return [provision] if (document, index) == ("handbook.pdf", 97) else []
+
+    monkeypatch.setattr(retrieval, "embed_query", lambda _text: [1.0])
+    monkeypatch.setattr(retrieval, "extract_legal_identifiers", lambda _text: [])
+    selected = retrieval.retrieve(question, top_k=3, repository=Repository())
+    assert selected[0]["id"] == "circular"
+    assert any(chunk["id"] == "section-3.7" and chunk["evidence_role"] == "neighbor" for chunk in selected)
+
+
 def amendment():
     return context(text="Effective from 2024-01-01. This amendment sets the fee at INR 100.",
                    metadata={"effective_date": "2024-01-01", "amendment_references": ["Amends Rule 1"]})

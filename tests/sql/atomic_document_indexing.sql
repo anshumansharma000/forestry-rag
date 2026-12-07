@@ -91,6 +91,32 @@ begin
          array_fill(0.01::real, array[768])::extensions.vector);
   select count(*) into n from match_document_chunks(array_fill(0.01::real, array[768])::extensions.vector, 'evidence', 100);
   perform pg_temp.assert_true(n = 1, 'failed documents excluded from hybrid retrieval');
+  select count(*) into n
+  from match_document_chunks(
+    array_fill(0.01::real, array[768])::extensions.vector,
+    '',
+    5,
+    jsonb_build_object('index_revision_id', a->>'id')
+  )
+  where content = 'Winning fee 300';
+  perform pg_temp.assert_true(n = 1, 'a selective metadata filter still returns vector evidence');
+  select count(*) into n
+  from match_document_chunks(
+    array_fill(0.01::real, array[768])::extensions.vector,
+    'Winning fee',
+    5,
+    jsonb_build_object('index_revision_id', initial->>'id')
+  );
+  perform pg_temp.assert_true(n = 0, 'the metadata filter applies to both vector and text candidates');
+  select count(*) into n from match_document_chunks_lexical('Winning fee');
+  perform pg_temp.assert_true(n = 1, 'focused lexical search returns active matching evidence');
+  select count(*) into n from match_document_chunks_lexical('Invisible failed evidence');
+  perform pg_temp.assert_true(n = 0, 'focused lexical search excludes failed documents');
+  perform pg_temp.assert_true(
+    has_function_privilege('service_role', 'match_document_chunks_lexical(text,integer)', 'execute')
+    and not has_function_privilege('anon', 'match_document_chunks_lexical(text,integer)', 'execute'),
+    'focused lexical search is available to the backend role'
+  );
   select count(*) into n from document_chunk_neighbors((fresh->>'document_id')::uuid, 0);
   perform pg_temp.assert_true(n = 0, 'failed documents excluded from neighbors');
   select count(*) into n from match_legal_chunks_v1('test', array_fill(0.01::real, array[768])::extensions.vector,

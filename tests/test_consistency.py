@@ -4,19 +4,55 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from postgrest.exceptions import APIError
 
 import chat_service
 import ingest_service
 import prompts
 from app import create_app
 from auth import CurrentUser, get_current_user
-from consistency import OperationBusy
+from consistency import DatabaseLease, OperationBusy
 from errors import AppError
 from routers import qa
 
 
 def lease():
     return nullcontext(SimpleNamespace(token='lease-token', check=lambda: None))
+
+
+def test_lost_ownership_stops_subsequent_database_checks(monkeypatch):
+    database_lease = DatabaseLease(None, 'test-operation')
+    calls = []
+
+    def rpc(function):
+        calls.append(function)
+        raise APIError({'code': 'PT409', 'message': 'Operation ownership expired'})
+
+    monkeypatch.setattr(database_lease, 'rpc', rpc)
+    for _ in range(2):
+        with pytest.raises(OperationBusy):
+            database_lease.check()
+
+    assert calls == ['assert_operation']
+
+
+@pytest.mark.parametrize('code,message', [
+    ('PT409', 'Another conflict'),
+    ('40001', 'could not serialize access due to concurrent update'),
+])
+def test_lease_check_propagates_other_database_errors(monkeypatch, code, message):
+    database_lease = DatabaseLease(None, 'test-operation')
+    error = APIError({'code': code, 'message': message})
+
+    def rpc(_function):
+        raise error
+
+    monkeypatch.setattr(database_lease, 'rpc', rpc)
+    with pytest.raises(APIError) as caught:
+        database_lease.check()
+
+    assert caught.value is error
+    assert not database_lease.lost.is_set()
 
 
 @pytest.mark.parametrize('answer', ['Claim [1]. Other claim [9].', 'Claim [0].', 'Claim [1, 8].',

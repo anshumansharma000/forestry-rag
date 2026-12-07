@@ -5,6 +5,8 @@ import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from postgrest.exceptions import APIError
+
 from errors import AppError, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -49,7 +51,13 @@ class DatabaseLease:
     def check(self):
         if self.lost.is_set():
             raise OperationBusy()
-        self.rpc('assert_operation')
+        try:
+            self.rpc('assert_operation')
+        except APIError as exc:
+            if exc.code != 'PT409' or exc.message != 'Operation ownership expired':
+                raise
+            self.lost.set()
+            raise OperationBusy() from exc
 
     def __exit__(self, *_args):
         self.stop.set()

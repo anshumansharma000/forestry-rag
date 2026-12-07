@@ -48,6 +48,11 @@ STOP_WORDS = {
     "with",
 }
 
+NPV_TERMS = re.compile(r"\b(?:npv|net\s+present\s+value)\b", re.I)
+AGENCY_TERMS = re.compile(r"\b(?:user\s+agenc(?:y|ies)|lessee|allottee)\b", re.I)
+TRANSFER_TERMS = re.compile(r"\b(?:chang\w*|transfer\w*|new|substitut\w*)\b", re.I)
+CHANGE_OF_AGENCY = re.compile(r"\bchange\s+of\s+(?:the\s+)?user\s+agency\b", re.I)
+
 
 @dataclass(frozen=True)
 class RetrievalPlan:
@@ -258,6 +263,25 @@ def _retrieve(question, top_k, repository, options):
         from evidence_policy import protect_qualifications
 
         candidates = protect_qualifications(question, candidates)
+    prefer_neighbor = None
+    lexical_search = getattr(repository, "match_chunks_lexical", None)
+    if lexical_search and NPV_TERMS.search(question) and AGENCY_TERMS.search(question) and TRANSFER_TERMS.search(question):
+        with stage("focused_lexical_search"):
+            focused_rows = lexical_search('NPV "change of user agency"', 8)
+        ranked_by_id = {candidate["id"]: candidate for candidate in candidates}
+        focused = []
+        seen_documents = set()
+        for row in focused_rows:
+            if row["document_id"] in seen_documents or not addresses_npv_transfer(row["content"]):
+                continue
+            focused.append(ranked_by_id.get(row["id"]) or context_from_row(row))
+            seen_documents.add(row["document_id"])
+            if len(focused) == 2:
+                break
+        focused_ids = {item["id"] for item in focused}
+        candidates = [*focused, *(item for item in candidates if item["id"] not in focused_ids)]
+        prefer_neighbor = addresses_npv_transfer
+        event("focused_evidence", chunk_ids=[str(item["id"]) for item in focused])
     anchors = diversify_contexts(
         candidates,
         plan.anchor_count,
@@ -270,10 +294,11 @@ def _retrieve(question, top_k, repository, options):
         repository,
         plan.context_count,
         enabled=bool(options.get("expand_neighbors", env_bool("RETRIEVAL_EXPAND_NEIGHBORS", True))),
+        prefer_neighbor=prefer_neighbor,
     )
     from evidence_policy import diagnostics, prioritize
 
-    if PipelineSettings.read().evidence == "v2":
+    if PipelineSettings.read().evidence == "v2" and prefer_neighbor is None:
         expanded = prioritize(expanded)
     with stage("evidence_packing"):
         packed = pack_contexts(expanded, plan.context_count, plan.context_token_budget)
@@ -351,6 +376,10 @@ def retrieval_queries(question: str, *, enabled: bool = True) -> list[str]:
     )
     max_queries = max(1, int(os.getenv("RAG_MULTI_QUERY_MAX", "4")))
     return [question, *(f"{question} {facet}" for facet in facets[: max_queries - 1])]
+
+
+def addresses_npv_transfer(text: str) -> bool:
+    return bool(NPV_TERMS.search(text) and CHANGE_OF_AGENCY.search(text))
 
 
 def context_from_row(row: dict, rank: int | None = None, fusion: dict | None = None) -> dict:
@@ -530,19 +559,20 @@ def expand_neighbors(
     repository: DocumentRepository,
     limit: int,
     enabled: bool | None = None,
+    prefer_neighbor=None,
 ) -> list[dict]:
     enabled = env_bool("RETRIEVAL_EXPAND_NEIGHBORS", True) if enabled is None else enabled
     if not anchors or not enabled or not hasattr(repository, "neighbor_chunks"):
         return anchors[:limit]
 
-    anchor_limit = max(1, min(len(anchors), math.ceil(limit * 0.6)))
+    anchor_limit = min(len(anchors), 8) if prefer_neighbor else max(1, min(len(anchors), math.ceil(limit * 0.6)))
     pool = list(anchors)
     selective = env_bool("RAG_COST_OPTIMIZATIONS", True) and env_bool("RAG_SELECTIVE_EVIDENCE", True)
-    if selective and len(pool) >= limit:
+    if selective and len(pool) >= limit and not prefer_neighbor:
         return pool[:limit]
     seen_ids = {context["id"] for context in pool}
     batched = None
-    if PipelineSettings.read().batch_neighbors and hasattr(repository, "neighbor_chunks_many"):
+    if (prefer_neighbor or PipelineSettings.read().batch_neighbors) and hasattr(repository, "neighbor_chunks_many"):
         with stage("neighbor_batch"):
             batched = repository.neighbor_chunks_many(anchors[:anchor_limit])
     for anchor in anchors[:anchor_limit]:
@@ -567,10 +597,15 @@ def expand_neighbors(
                 continue
             pool.append(neighbor)
             seen_ids.add(neighbor["id"])
-            if not selective and len(pool) >= limit:
+            if not selective and not prefer_neighbor and len(pool) >= limit:
                 break
-        if not selective and len(pool) >= limit:
+        if not selective and not prefer_neighbor and len(pool) >= limit:
             break
+
+    if prefer_neighbor and limit > 2:
+        preferred = next((item for item in pool[len(anchors) :] if prefer_neighbor(item["text"])), None)
+        if preferred:
+            return [*pool[:2], preferred, *(item for item in pool[2:] if item is not preferred)][:limit]
 
     if selective:
         # All direct matches retain priority. Among adjacent passages, protect

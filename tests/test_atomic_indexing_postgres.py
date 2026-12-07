@@ -41,7 +41,8 @@ def database():
         sql('create schema extensions; create role anon; create role authenticated; '
             'create role service_role bypassrls; alter database postgres set search_path = public, extensions;')
         for path in ('supabase_schema.sql', 'migrations/009_rag_lab.sql', 'migrations/010_legal_registry.sql',
-                     'migrations/011_atomic_document_indexing.sql', 'migrations/012_auth_security.sql', 'migrations/013_consistency.sql'):
+                     'migrations/011_atomic_document_indexing.sql', 'migrations/012_auth_security.sql', 'migrations/013_consistency.sql',
+                     'migrations/018_optimize_hybrid_retrieval.sql', 'migrations/020_focused_chunk_search.sql'):
             sql((ROOT / path).read_text())
         # Existing backend grants are outside this migration's security-audit scope.
         sql('grant select, insert, update, delete on documents, document_chunks to service_role; '
