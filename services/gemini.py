@@ -97,6 +97,11 @@ GENERATION_PROFILES: dict[str, GenerationProfile] = {
         30,
         "utility",
     ),
+    "retrieval_queries": GenerationProfile(
+        "GEMINI_UTILITY_MODEL", "gemini-3.5-flash-lite", "GEMINI_REWRITE_TEMPERATURE", 0.0,
+        "GEMINI_RETRIEVAL_QUERY_MAX_OUTPUT_TOKENS", 192, "GEMINI_REWRITE_THINKING_LEVEL", "minimal",
+        "GEMINI_RETRIEVAL_QUERY_TIMEOUT_SECONDS", 8, "utility",
+    ),
     "plan": GenerationProfile(
         "GEMINI_UTILITY_MODEL",
         "gemini-3.5-flash-lite",
@@ -479,8 +484,9 @@ class GeminiClient:
         if google_search:
             payload["tools"] = [{"google_search": {}}]
 
+        single_attempt = google_search or operation in {"scope_classification", "retrieval_queries"}
         recovery_enabled = (
-            not google_search and operation != "scope_classification"
+            not single_attempt
             and os.getenv("GEMINI_TRUNCATION_RECOVERY", "true").strip().lower() in {"true", "1", "yes"}
         )
         recovery_ceiling = env_int("GEMINI_TRUNCATION_MAX_OUTPUT_TOKENS", 16384)
@@ -493,7 +499,7 @@ class GeminiClient:
                 timeout=env_int(profile.timeout_env, profile.default_timeout),
                 bucket=profile.rate_bucket,
                 operation=operation,
-                **({"max_retries": 0} if google_search or operation == "scope_classification" else {}),
+                **({"max_retries": 0} if single_attempt else {}),
             )
             usage_metadata = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
             normalized = normalized_usage(usage_metadata)

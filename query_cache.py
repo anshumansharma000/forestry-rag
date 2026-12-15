@@ -255,7 +255,7 @@ def retrieval_cached(repository, question, top_k, options, compute, *, namespace
     from query_context import current_context
 
     context = current_context()
-    material = ["retrieval-v3", asdict(scope), version, question, top_k, options, asdict(context) if context else None]
+    material = ["retrieval-v5", asdict(scope), version, question, top_k, options, asdict(context) if context else None]
     return cached_compute(
         "retrieval",
         material,
@@ -365,7 +365,7 @@ def answer_cached(question, top_k, compute):
 
     value = cached_compute(
         "answer",
-        [asdict(scope), version, question, top_k],
+        ["answer-v3", asdict(scope), version, question, top_k],
         produce,
         enabled=True,
         validate=validate,

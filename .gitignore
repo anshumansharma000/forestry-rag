@@ -1,12 +1,27 @@
 .venv/
 .env
+.env.*
 data/index.json
 __pycache__/
 *.pyc
 .DS_Store
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.log
+
+# Local uploads, evaluation runs and ingestion reports
+/data/docs/
+/outputs/
+/uploaded_documents_ingestion_failures.csv
+/uploaded_documents_ingestion_incomplete.txt
 
 # Database-derived legal annotation and verification artifacts
 data/legal_registry_backfill/
 docs/
 *.example
-deployment.env.example
+!.env.example
+!deployment.env.example

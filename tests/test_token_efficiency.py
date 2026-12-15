@@ -89,15 +89,19 @@ def test_compact_verification_returns_original_draft_exactly(monkeypatch):
 def test_invalid_or_unsupported_verification_never_passes_draft(monkeypatch, result):
     monkeypatch.setenv("RAG_COMPACT_VERIFICATION", "true")
     monkeypatch.setattr(prompts, "generate_structured_with_gemini", lambda *a, **k: result)
-    assert prompts.verify_answer_with_gemini("Fee?", "Invented fee [1]", "Evidence") == prompts.UNSUPPORTED_ANSWER
+    with pytest.raises(AppError) as caught:
+        prompts.verify_answer_with_gemini("Fee?", "Invented fee [1]", "Evidence")
+    assert caught.value.code == "verification_unavailable"
 
 
-def test_verification_failure_still_abstains(monkeypatch):
+def test_verification_failure_returns_retryable_error(monkeypatch):
     def fail(*args, **kwargs):
         raise AppError("Upstream failure", code="upstream_error")
 
     monkeypatch.setattr(prompts, "generate_structured_with_gemini", fail)
-    assert prompts.verify_answer_with_gemini("Fee?", "Draft", "Evidence") == prompts.UNSUPPORTED_ANSWER
+    with pytest.raises(AppError) as caught:
+        prompts.verify_answer_with_gemini("Fee?", "Draft", "Evidence")
+    assert caught.value.code == "verification_unavailable"
 
 
 def test_rejected_lite_audit_escalates_once_without_bypassing_verification(monkeypatch):

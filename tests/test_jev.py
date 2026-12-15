@@ -6,6 +6,7 @@ import requests
 import jev_policy
 import prompts
 import token_usage
+from errors import AppError
 from services import jev
 from tests.test_lite_routing import source
 
@@ -75,9 +76,11 @@ def test_cost_added_without_changing_generation_fields(caplog):
     ("active", 1, "Submit Form A [1].", []),
     ("shadow", 1, "Submit Form A [1].", ["verify"]),
     ("off", 1, "Submit Form A [1].", ["verify"]),
-    ("active", .98, prompts.UNSUPPORTED_ANSWER, []),
+    ("active", .95, "Submit Form A [1].", []),
+    ("active", .949, prompts.UNSUPPORTED_ANSWER, []),
 ])
 def test_verification_in_actual_answer_pipeline(monkeypatch, rollout, probability, expected, audits):
+    monkeypatch.delenv("JEV_APPROVAL_THRESHOLD", raising=False)
     monkeypatch.setenv("RAG_LITE_EXTRACTION", "true")
     monkeypatch.setenv("JEV_VERIFICATION_MODE", rollout)
     monkeypatch.setattr(jev_policy, "evaluate", lambda *a, **kw: dict.fromkeys(("support", "conditions", "scope"), probability))
@@ -92,7 +95,7 @@ def test_verification_in_actual_answer_pipeline(monkeypatch, rollout, probabilit
 
 
 @pytest.mark.parametrize("failure_policy,audits,expected", [
-    ("closed", [], prompts.UNSUPPORTED_ANSWER),
+    ("closed", [], None),
     ("baseline", ["verify"], "Submit Form A [1]."),
 ])
 def test_active_verification_failure_policy_is_configurable(monkeypatch, failure_policy, audits, expected):
@@ -106,7 +109,12 @@ def test_active_verification_failure_policy_is_configurable(monkeypatch, failure
         actual_audits.append(kw["operation"])
         return {"supported": True, "unchanged": True, "answer": "", "issues": []}
     monkeypatch.setattr(prompts, "generate_structured_with_gemini", audit)
-    assert prompts.answer_with_gemini("List the application steps.", [source()]) == expected
+    if failure_policy == "closed":
+        with pytest.raises(AppError) as caught:
+            prompts.answer_with_gemini("List the application steps.", [source()])
+        assert caught.value.code == "verification_unavailable"
+    else:
+        assert prompts.answer_with_gemini("List the application steps.", [source()]) == expected
     assert actual_audits == audits
 
 
@@ -313,3 +321,13 @@ def test_legal_protected_anchor_is_never_sent_to_rerank(monkeypatch):
     contexts = legal_retrieval.retrieve_legal("Forest diversion", top_k=1,
                                             repository=Corpus([row("other")]), registry=registry)
     assert contexts[0]["document_id"] == "j"
+
+
+@pytest.mark.parametrize("threshold,expected", [(None, "approved"), ("0.97", "rejected")])
+def test_verification_threshold_applies_to_weakest_check(monkeypatch, threshold, expected):
+    monkeypatch.setenv("JEV_VERIFICATION_MODE", "active")
+    monkeypatch.delenv("JEV_APPROVAL_THRESHOLD", raising=False)
+    if threshold:
+        monkeypatch.setenv("JEV_APPROVAL_THRESHOLD", threshold)
+    monkeypatch.setattr(jev_policy, "evaluate", lambda *a, **kw: {"support": 1, "conditions": .96, "scope": 1})
+    assert jev_policy.draft_verification_decision("List application steps.", "Submit Form A [1].", [source()], "text") == expected

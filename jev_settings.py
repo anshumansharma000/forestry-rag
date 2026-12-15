@@ -3,6 +3,7 @@ import math
 import os
 
 ADDITIONAL_FEATURES = ("routing", "planning", "history", "classification", "extraction")
+DEFAULT_APPROVAL_THRESHOLD = 0.95
 FEATURES = ("verification", "rerank", "rewrite", *ADDITIONAL_FEATURES)
 
 
@@ -74,7 +75,7 @@ def invalid_settings() -> list[str]:
     for name, default, low, high in (("JEV_TIMEOUT_SECONDS", 8, .1, 30),
                                     ("JEV_ROUTE_THRESHOLD", .8, .5, 1),
                                     ("JEV_ROUTE_MARGIN", .2, .01, 1),
-                                    ("JEV_APPROVAL_THRESHOLD", .99, .95, 1),
+                                    ("JEV_APPROVAL_THRESHOLD", DEFAULT_APPROVAL_THRESHOLD, .95, 1),
                                     ("JEV_INPUT_USD_PER_MILLION", .042, .000001, 100)):
         try:
             number(name, default, low, high)

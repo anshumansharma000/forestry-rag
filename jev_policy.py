@@ -3,7 +3,7 @@
 import logging
 
 from decision_policy import rerank_metadata, sample_shadow
-from jev_settings import mode, number
+from jev_settings import DEFAULT_APPROVAL_THRESHOLD, mode, number
 from model_routing import extraction_eligible
 from services.jev import evaluate
 from token_usage import current_query_id
@@ -54,7 +54,7 @@ def draft_verification_decision(
         decision_log("verification", rollout, False, outcome="unavailable", minimum_probability=None)
         return "unavailable"
     try:
-        threshold = number("JEV_APPROVAL_THRESHOLD", 0.99, 0.95, 1)
+        threshold = number("JEV_APPROVAL_THRESHOLD", DEFAULT_APPROVAL_THRESHOLD, 0.95, 1)
     except ValueError:
         return "unavailable"
     approved = all(result[key] >= threshold for key in checks)

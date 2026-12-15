@@ -684,6 +684,15 @@ A structured verification pass checks the draft against its cited excerpts and c
 unsupported claims. Source responses include stable `citation_number` values; `cited_sources` contains the subset actually
 cited while `sources` retains the complete context set for compatibility and debugging.
 
+When only part of a question is supported, the model is instructed to answer that part with citations and identify
+remaining gaps. Citation lists such as `[Source 1]` and `[1; 2]` are normalized before verification. Ranges, missing
+citations and invalid source numbers still fail validation. For eligible Jev extractions, each of the three checks
+must reach `JEV_APPROVAL_THRESHOLD` (default 0.95). An explicit environment value overrides the default.
+
+If verification is unavailable or its response remains malformed, the API returns HTTP 503 with error code
+`verification_unavailable`. The request can be retried with the same chat request ID. No unverified draft is saved
+as an answer or sent to web fallback. A completed negative audit still follows the unsupported-answer path.
+
 Token optimizations distinguish factual lookups (including application fees and permit durations) from procedures,
 keep those lookups on Flash-Lite, shorten repeated instructions, and give concise answers without truncating qualifications.
 First-message rewrites are skipped, exact repeated evidence is referenced once, and unchanged drafts receive compact

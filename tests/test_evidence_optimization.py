@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 
 import pytest
@@ -63,6 +64,19 @@ def test_neighbor_exception_wins_last_slot_without_displacing_anchor():
         "For a change of user agency, NPV must be recovered irrespective of the original approval date.",
     ),
     (
+        "A forest diversion project got stage 2 approval in the year 1996, in the year 2026 the user agency changed as per approval of "
+        "Govt of India. Will the new user agency pay NPV",
+        "user agency npv changed",
+        "NPV rules apply to a change of user agency.",
+        "For a change of user agency, NPV must be recovered irrespective of the original approval date.",
+    ),
+    (
+        "The renewal of the concession was approved in 2025. Does the concession renewal affect the GST exemption?",
+        "concession renewal gst approved",
+        "The GST exemption applies when the concession renewal was approved.",
+        "The concession renewal must have been approved for the GST exemption to apply.",
+    ),
+    (
         "Do wetlands require a restoration plan, and can projects claim a seasonal exemption?",
         "projects claim seasonal exemption",
         "Projects can claim a seasonal exemption under the wetlands rules.",
@@ -103,11 +117,58 @@ def test_lexical_branch_keeps_related_evidence(monkeypatch, question, keyword_qu
 
     monkeypatch.setattr(retrieval, "embed_query", lambda _text: [1.0])
     monkeypatch.setattr(retrieval, "extract_legal_identifiers", lambda _text: [])
+    def plan(prompt, _schema, **kwargs):
+        assert json.loads(prompt) == {"question": question}
+        assert kwargs["operation"] == "retrieval_queries"
+        return {"queries": [keyword_query]}
+
+    monkeypatch.setattr(retrieval.gemini_client, "generate_structured", plan)
     selected = retrieval.retrieve(question, top_k=3, repository=Repository())
     assert searches[0] == keyword_query
     assert len(searches) <= 2
     assert any(chunk["id"] == "direct" for chunk in selected)
     assert any(chunk["id"] == "neighbor" and chunk["evidence_role"] == "neighbor" for chunk in selected)
+
+
+def test_main_question_lexical_hits_keep_priority_over_context_scores(monkeypatch):
+    class Repository:
+        def match_chunks_lexical(self, query, limit):
+            if query == "license renewal deadline":
+                return [
+                    {"id": "rule", "content": "Renewal deadline.", "similarity": 0.01},
+                    {"id": "exception", "content": "Renewal exception.", "similarity": 0.008},
+                ]
+            return [{"id": "background", "content": "Application approved.", "similarity": 0.8}]
+
+    monkeypatch.setattr(
+        retrieval.gemini_client, "generate_structured",
+        lambda *_args, **_kwargs: {"queries": ["license renewal deadline", "application approved"]},
+    )
+    evidence = retrieval.lexical_evidence("The application was approved last year. What is the license renewal deadline?", Repository())
+    assert [row["id"] for row in evidence] == ["rule", "exception", "background"]
+
+
+def test_query_planner_rejects_an_invented_reference_and_duplicate_queries(monkeypatch):
+    monkeypatch.setattr(
+        retrieval.gemini_client, "generate_structured",
+        lambda *_args, **_kwargs: {"queries": ["rule 2025 renewal", "permit renewal"]},
+    )
+    assert retrieval.lexical_queries("When must a permit be renewed?") == ["permit renewal"]
+    monkeypatch.setattr(
+        retrieval.gemini_client, "generate_structured",
+        lambda *_args, **_kwargs: {"queries": ["permit renewal", "PERMIT RENEWAL"]},
+    )
+    assert retrieval.lexical_queries("When must a permit be renewed?") == ["permit renewal"]
+
+
+def test_query_planner_failure_preserves_hybrid_path(monkeypatch):
+    from errors import AppError, ErrorCode
+
+    def fail(*_args, **_kwargs):
+        raise AppError("Planner unavailable", code=ErrorCode.UPSTREAM_ERROR)
+
+    monkeypatch.setattr(retrieval.gemini_client, "generate_structured", fail)
+    assert retrieval.lexical_queries("When must a permit be renewed?") == []
 
 
 def amendment():

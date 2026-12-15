@@ -56,12 +56,13 @@ def test_lease_check_propagates_other_database_errors(monkeypatch, code, message
 
 
 @pytest.mark.parametrize('answer', ['Claim [1]. Other claim [9].', 'Claim [0].', 'Claim [1, 8].',
-                                   'Claim [1-3].', 'Claim [1; 2].', 'Claim [1]. Other [99', 'Claim 9].'])
+                                   'Claim [1-3].', 'Claim [1; 4].', 'Claim [Source 4].', 'Claim [1]. Other [99', 'Claim 9].'])
 def test_invalid_citations_reject_entire_answer(answer):
     assert prompts.validate_answer_citations(answer, 3, require_citation=True) == prompts.UNSUPPORTED_ANSWER
 
 
 def test_citation_normalization_only_repairs_unambiguous_labels():
+    assert prompts.validate_answer_citations('Claim [Source 1]. Other [1; 2].', 2, require_citation=True) == 'Claim [1]. Other [1, 2].'
     assert prompts.validate_answer_citations('Claim [ 1, 1, 2 ].', 2, require_citation=True) == 'Claim [1, 2].'
     assert prompts.validate_answer_citations('Uncited claim.', 2, require_citation=True) == prompts.UNSUPPORTED_ANSWER
     assert prompts.validate_answer_citations(prompts.INSUFFICIENT_EVIDENCE_ANSWER, 0) == prompts.INSUFFICIENT_EVIDENCE_ANSWER

@@ -17,6 +17,7 @@ class ErrorCode(StrEnum):
     CONFIG_ERROR = "config_error"
     RAG_ERROR = "rag_error"
     UPSTREAM_ERROR = "upstream_error"
+    VERIFICATION_UNAVAILABLE = "verification_unavailable"
     STORAGE_ERROR = "storage_error"
     NOT_FOUND = "not_found"
     CONFLICT = "conflict"

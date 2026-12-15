@@ -234,7 +234,12 @@ def test_audit_failure_has_bounded_escalation(candidate, monkeypatch, technical)
         return {"supported": False, "unchanged": False, "answer": prompts.UNSUPPORTED_ANSWER, "issues": ["unsupported"]}
 
     monkeypatch.setattr(prompts, "generate_structured_with_gemini", audit)
-    assert prompts.answer_with_gemini("What is the fee?", [source()]) == prompts.UNSUPPORTED_ANSWER
+    if technical:
+        with pytest.raises(AppError) as caught:
+            prompts.answer_with_gemini("What is the fee?", [source()])
+        assert caught.value.code == "verification_unavailable"
+    else:
+        assert prompts.answer_with_gemini("What is the fee?", [source()]) == prompts.UNSUPPORTED_ANSWER
     assert calls == (["answer_complex", "verify"] if technical else ["answer_complex", "verify", "verify_complex"])
 
 
